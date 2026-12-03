@@ -53,17 +53,30 @@ export function getErrorMessage(value: unknown): string {
   return toError(value).message.replace(ethersMessageDetails, '');
 }
 
+// The EIP-1193 code for a rejected request, followed by the WalletConnect SDK's codes for a user rejecting a request,
+// chains, methods, and events
+const userRejectionCodes = [4001, 5000, 5001, 5002, 5003];
+
+// Wallets word rejections in different ways, such as "User rejected the request.", "user reject this request", "User
+// denied transaction signature.", "User canceled", and "User disapproved requested methods"
+const userRejectionMessage = /user (reject|denied|cancell?ed|disapproved)/i;
+
+function isUserRejectionCode(code: unknown): boolean {
+  return typeof code === 'number' && userRejectionCodes.includes(code);
+}
+
 /**
  * @notice Returns true if the value is the error from a user rejecting a request in their wallet, such as a
  * transaction or a signature request
  * @dev ethers v5 converts a rejection to an `ACTION_REJECTED` error only when the wallet's message contains "user
- * denied". Other wallets reject with the EIP-1193 code 4001, which ethers passes through unchanged, sometimes nested in
- * the error's `error` property. Some wallets use other codes, so the message is checked as a fallback.
+ * denied". Other wallets reject with the EIP-1193 code 4001 or a WalletConnect rejection code, which ethers passes
+ * through unchanged, sometimes nested in the error's `error` property. Some wallets use generic JSON-RPC codes such as
+ * -32603 and -32000, which unrelated errors share, so the message is checked as a fallback.
  * @param value Value that was thrown, or the reason a promise was rejected
  */
 export function isUserRejection(value: unknown): boolean {
   if (!isRecord(value)) return false;
-  if (value.code === 'ACTION_REJECTED' || value.code === 4001) return true;
-  if (isRecord(value.error) && value.error.code === 4001) return true;
-  return typeof value.message === 'string' && /user (rejected|denied)/i.test(value.message);
+  if (value.code === 'ACTION_REJECTED' || isUserRejectionCode(value.code)) return true;
+  if (isRecord(value.error) && isUserRejectionCode(value.error.code)) return true;
+  return typeof value.message === 'string' && userRejectionMessage.test(value.message);
 }

@@ -89,6 +89,20 @@ describe('isUserRejection', () => {
     expect(isUserRejection(new Error('MetaMask Tx Signature: User denied transaction signature.'))).toBe(true);
   });
 
+  it('recognizes rejections worded differently by other wallets', () => {
+    expect(isUserRejection({ code: -32603, message: 'user reject this request' })).toBe(true);
+    expect(isUserRejection({ code: -32000, message: 'User canceled' })).toBe(true);
+    expect(isUserRejection({ code: -32000, message: 'User cancelled the request.' })).toBe(true);
+    expect(isUserRejection({ code: 5001, message: 'User disapproved requested methods' })).toBe(true);
+  });
+
+  it('recognizes the WalletConnect rejection codes', () => {
+    for (const code of [5000, 5001, 5002, 5003]) {
+      expect(isUserRejection({ code, message: '' })).toBe(true);
+      expect(isUserRejection(Object.assign(new Error('Request failed'), { error: { code } }))).toBe(true);
+    }
+  });
+
   it('does not match other errors', () => {
     const error = logger.makeError(
       'insufficient funds for intrinsic transaction cost',
@@ -96,6 +110,8 @@ describe('isUserRejection', () => {
     );
     expect(isUserRejection(error)).toBe(false);
     expect(isUserRejection({ code: -32603, message: 'Internal JSON-RPC error.' })).toBe(false);
+    expect(isUserRejection({ code: -32000, message: 'header not found' })).toBe(false);
+    expect(isUserRejection({ code: 5100, message: 'Unsupported chains.' })).toBe(false);
     expect(isUserRejection('User rejected the request.')).toBe(false);
     expect(isUserRejection(null)).toBe(false);
   });
