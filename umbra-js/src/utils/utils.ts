@@ -1175,18 +1175,83 @@ export async function checkSupportedAddresses(recipientIds: string[]) {
     }
   });
 
-  // Next we check against the Chainalysis contract.
-  // TODO Because announcements come in batches, we hit RPC limits if we try querying the contract
-  // for all addresses in all announcements, even with a multicall. As a result, the above lists are
-  // up to date, so we only do this check if there is a single recipient. Later, we should use a
-  // subgraph or similar to get the list of sanctioned addresses to compare against.
+  // Next we check against an external sanctions source for single-recipient calls.
+  // Note: Chainalysis stopped updating 0x40C57923924B5c5c5455c48D93317139ADDaC8fb in March 2026.
+  // Set SANCTIONS_API_URL to an https:// screening API base URL, or SANCTIONS_ORACLE_ADDRESS to
+  // point at another maintained isSanctioned(address) contract; defaults to the legacy oracle.
   if (recipientIds.length === 1) {
-    const abi = ['function isSanctioned(address addr) external view returns (bool)'];
-    const contract = new Contract('0x40C57923924B5c5c5455c48D93317139ADDaC8fb', abi, provider);
-    if (await contract.isSanctioned(addresses[0])) {
-      isSupportedList[0] = false;
+    const apiBaseUrl = typeof process !== 'undefined' ? process.env?.SANCTIONS_API_URL?.trim() : undefined;
+    if (apiBaseUrl) {
+      if (await checkSanctionedViaApi(addresses[0], apiBaseUrl)) {
+        isSupportedList[0] = false;
+      }
+    } else {
+      const oracleAddress =
+        (typeof process !== 'undefined' ? process.env?.SANCTIONS_ORACLE_ADDRESS?.trim() : undefined) ||
+        '0x40C57923924B5c5c5455c48D93317139ADDaC8fb';
+      const abi = ['function isSanctioned(address addr) external view returns (bool)'];
+      const contract = new Contract(oracleAddress, abi, provider);
+      if (await contract.isSanctioned(addresses[0])) {
+        isSupportedList[0] = false;
+      }
     }
   }
 
   return isSupportedList;
+}
+
+interface SanctionsApiPayload {
+  sanctions?: {
+    complete?: boolean;
+    status?: string | null;
+  };
+}
+
+function normalizeHttpsSanctionsBase(rawUrl: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    throw new Error('SANCTIONS_API_URL must be a valid https:// URL');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('SANCTIONS_API_URL must use https://');
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('SANCTIONS_API_URL must not contain embedded credentials');
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+}
+
+/**
+ * Optional HTTPS sanctions check helper (fail-closed on HTTP errors or incomplete responses).
+ * Compatible with GET {base}/v1/check/{address}?only=sanctions.
+ */
+export async function checkSanctionedViaApi(
+  address: string,
+  apiBaseUrl: string,
+  timeoutMs = 5000
+): Promise<boolean> {
+  const base = normalizeHttpsSanctionsBase(apiBaseUrl);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${base}/v1/check/${encodeURIComponent(address)}?only=sanctions`, {
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Sanctions API request failed with HTTP ${res.status}`);
+    }
+    const payload = (await res.json()) as SanctionsApiPayload;
+    if (payload.sanctions?.complete !== true) {
+      throw new Error('Sanctions API returned an incomplete screening response');
+    }
+    const status = payload.sanctions?.status;
+    if (status === 'SANCTIONED') return true;
+    if (status === 'NONE' || status === 'UNSANCTIONED') return false;
+    throw new Error('Sanctions API returned an unrecognized sanctions status');
+  } finally {
+    clearTimeout(timer);
+  }
 }
