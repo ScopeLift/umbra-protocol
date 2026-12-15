@@ -76,7 +76,7 @@ yarn clean # clear previous build artifacts
 
 Receive scans prefer `PONDER_SUBGRAPH_URL` and fall back to the legacy per-chain `*_SUBGRAPH_URL` values while Ponder is being configured everywhere. `yarn build` fails unless `PONDER_SUBGRAPH_URL` is set or `OPTIMISM_SUBGRAPH_URL`, `POLYGON_SUBGRAPH_URL`, and `BASE_SUBGRAPH_URL` are all set, since receive scans on those chains cannot fall back to RPC logs.
 
-For a Netlify deployment, build the frontend with `PONDER_SUBGRAPH_URL=/api/ponder`. The Netlify Function at that path forwards GraphQL requests to Ponder and adds the API key server-side. Configure these variables in the Netlify UI, CLI, or API so they are available to Functions at runtime:
+For a Netlify deployment, build the frontend with `PONDER_SUBGRAPH_URL=/api/ponder`. The Netlify Function at that path forwards GraphQL requests to Ponder and adds the API key server-side. It accepts only queries shaped like the ones the app sends, and answers any other query with a 400 that says why; `netlify/functions/ponder.mjs` lists what it accepts. Configure these variables in the Netlify UI, CLI, or API so they are available to Functions at runtime:
 
 ```text
 PONDER_UPSTREAM_URL=https://your-ponder-service.onrender.com/graphql

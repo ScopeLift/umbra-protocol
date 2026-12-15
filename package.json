@@ -41,5 +41,8 @@
     "test": "yarn workspaces foreach -Apiv --topological-dev run test",
     "dev": "cd umbra-js && yarn build && cd ../frontend && yarn dev",
     "dev:netlify": "yarn build-umbra-js && netlify dev --filter @umbra/frontend --command \"mise exec -- yarn dev\" --target-port 8080 --port 8888"
+  },
+  "dependencies": {
+    "graphql": "^16.15.0"
   }
 }

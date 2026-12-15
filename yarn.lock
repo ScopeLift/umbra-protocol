@@ -18754,6 +18754,13 @@ __metadata:
   languageName: node
   linkType: hard
 
+"graphql@npm:^16.15.0":
+  version: 16.15.0
+  resolution: "graphql@npm:16.15.0"
+  checksum: 10c0/b97c78a02dab6392cdc492e78290bca479b5881dbeeefaed79cc88128b0e9a810feea043da61c5cd086f1af645dc9c46d61ed5297995031d8542a11c94f7cd0f
+  languageName: node
+  linkType: hard
+
 "growl@npm:1.10.5":
   version: 1.10.5
   resolution: "growl@npm:1.10.5"
@@ -32331,6 +32338,7 @@ __metadata:
   dependencies:
     eslint: "npm:^7.14.0"
     eslint-config-prettier: "npm:^6.14.0"
+    graphql: "npm:^16.15.0"
     netlify-cli: "npm:27.6.0"
     prettier: "npm:^2.1.2"
     rimraf: "npm:^3.0.2"
