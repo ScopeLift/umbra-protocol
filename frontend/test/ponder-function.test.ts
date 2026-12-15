@@ -20,6 +20,7 @@ function runFunction(requests: FunctionRequest[]): FunctionResult[] {
     input: JSON.stringify(input),
     encoding: 'utf8',
   });
+  if (result.error) throw new Error(`The function runner could not start: ${result.error.message}`);
   if (result.status !== 0) throw new Error(`The function runner failed: ${result.stderr}`);
   return JSON.parse(result.stdout) as FunctionResult[];
 }
@@ -154,15 +155,13 @@ describe('ponder function', () => {
       expect(scanQueries.filter((query) => query.includes('registrant: "0x0000'))).toHaveLength(2);
     });
 
-    it("forwards each page of umbra-js's scans", () => {
-      for (const query of scanQueries) {
-        const result = runQuery(query);
-        expect({ query, status: result.status, body: result.body }).toEqual({
-          query,
-          status: 200,
-          body: JSON.stringify({ data: { ok: true } }),
-        });
-      }
+    it("forwards each page of umbra-js's scans unchanged", () => {
+      const results = runFunction(scanQueries.map((query) => ({ body: JSON.stringify({ query }) })));
+      results.forEach((result, i) => {
+        expect(result.status).toBe(200);
+        expect(result.body).toBe(JSON.stringify({ data: { ok: true } }));
+        expect(result.upstream?.body).toBe(JSON.stringify({ query: scanQueries[i] }));
+      });
     });
 
     it.each([
@@ -191,13 +190,33 @@ describe('ponder function', () => {
   });
 
   describe('rejects other queries', () => {
-    const longQuery = `{ announcements { items { ${Array.from({ length: 300 }, () => 'id').join(' ')} } } }`;
+    // An announcements query the function accepts, with `args` replacing or, when null, removing its arguments
+    const validArgs: Record<string, string> = {
+      where: '{ network: "mainnet" }',
+      orderBy: '"blockNumber"',
+      orderDirection: '"desc"',
+      limit: '10',
+    };
+    const listQuery = (
+      args: Record<string, string | null> = {},
+      selection = '{ items { id } }',
+      field = 'announcements'
+    ) => {
+      const merged = Object.entries({ ...validArgs, ...args }).filter(([, value]) => value !== null);
+      return `{ ${field}(${merged.map(([name, value]) => `${name}: ${String(value)}`).join(', ')}) ${selection} }`;
+    };
+    const longQuery = listQuery({}, `{ items { ${Array.from({ length: 300 }, () => 'id').join(' ')} } }`);
+
+    it('accepts the base query', () => {
+      expect(runQuery(listQuery()).status).toBe(200);
+      expect(runQuery(listQuery({}, '{ items { id } }', 'stealthKeyChanges')).status).toBe(200);
+    });
 
     it.each([
       ['a query that does not parse', '{ announcements {', 'The query could not be parsed.'],
       ['a query far longer than the app sends', longQuery, 'The query could not be parsed.'],
-      ['a mutation', 'mutation { announcements { items { id } } }', 'Only query operations are supported.'],
-      ['a subscription', 'subscription { announcements { items { id } } }', 'Only query operations are supported.'],
+      ['a mutation', `mutation ${listQuery()}`, 'Only query operations are supported.'],
+      ['a subscription', `subscription ${listQuery()}`, 'Only query operations are supported.'],
       [
         'two operations',
         'query A { _meta { status } } query B { _meta { status } }',
@@ -205,104 +224,85 @@ describe('ponder function', () => {
       ],
       [
         'a fragment definition',
-        '{ announcements { ...Page } } fragment Page on AnnouncementPage { items { id } }',
+        `${listQuery({}, '{ ...Page }')} fragment Page on AnnouncementPage { items { id } }`,
         'The query must contain exactly one operation.',
       ],
-      ['a fragment spread', '{ announcements { ...Page } }', 'Fragments are not supported.'],
+      ['a fragment spread', listQuery({}, '{ ...Page }'), 'Fragments are not supported.'],
       [
         'an inline fragment',
-        '{ announcements { ... on AnnouncementPage { items { id } } } }',
+        listQuery({}, '{ ... on AnnouncementPage { items { id } } }'),
         'Fragments are not supported.',
       ],
-      ['a top-level alias', '{ page: announcements { items { id } } }', 'Aliases are not supported.'],
-      ['a nested alias', '{ announcements { items { key: id } } }', 'Aliases are not supported.'],
+      ['a top-level alias', listQuery().replace('announcements', 'page: announcements'), 'Aliases are not supported.'],
+      ['a nested alias', listQuery({}, '{ items { key: id } }'), 'Aliases are not supported.'],
       ['__schema', '{ __schema { types { name } } }', 'The field __schema is not supported.'],
       ['__type', '{ __type(name: "Announcement") { name } }', 'The field __type is not supported.'],
-      ['__typename', '{ announcements { items { __typename } } }', 'The field __typename is not supported.'],
+      ['__typename', listQuery({}, '{ items { __typename } }'), 'The field __typename is not supported.'],
       [
         'another top-level field',
-        '{ erc5564Announcements { items { id } } }',
+        listQuery({}, '{ items { id } }', 'erc5564Announcements'),
         'The field erc5564Announcements is not supported.',
       ],
       [
         'two top-level fields',
-        '{ _meta { status } announcements { items { id } } }',
+        `{ _meta { status } ${listQuery().slice(2, -2)} }`,
         'The query must select exactly one top-level field.',
       ],
-      ['another field of a list', '{ announcements { totalCount } }', 'The field totalCount is not supported.'],
-      ['fields nested 4 deep', '{ announcements { items { id { value } } } }', 'Fields may be nested at most 3 deep.'],
-      ['a field directive', '{ announcements @include(if: true) { items { id } } }', 'Directives are not supported.'],
+      ['another field of a list', listQuery({}, '{ totalCount }'), 'The field totalCount is not supported.'],
+      ['fields nested 4 deep', listQuery({}, '{ items { id { value } } }'), 'Fields may be nested at most 3 deep.'],
+      ['a field directive', listQuery().replace(') {', ') @include(if: true) {'), 'Directives are not supported.'],
       ['an operation directive', 'query @cached { _meta { status } }', 'Directives are not supported.'],
       [
         'variables',
-        'query ($network: String!) { announcements(where: { network: $network }) { items { id } } }',
+        `query ($network: String!) ${listQuery({ where: '{ network: $network }' })}`,
         'Variables are not supported.',
       ],
       [
         'a variable without a definition',
-        '{ announcements(where: { network: $network }) { items { id } } }',
+        listQuery({ where: '{ network: $network }' }),
         'The where filter network must be a string.',
       ],
+      ['a missing where', listQuery({ where: null }), 'The where argument is required.'],
       [
-        'a limit above 1000',
-        '{ announcements(limit: 1001) { items { id } } }',
-        'The limit must be an integer from 1 to 1000.',
+        'a where without a network',
+        listQuery({ where: '{ blockNumber_gte: "100" }' }),
+        'The where filter network is required.',
       ],
-      ['a limit of 0', '{ announcements(limit: 0) { items { id } } }', 'The limit must be an integer from 1 to 1000.'],
-      [
-        'a string limit',
-        '{ announcements(limit: "10") { items { id } } }',
-        'The limit must be an integer from 1 to 1000.',
-      ],
-      [
-        'a float limit',
-        '{ announcements(limit: 10.5) { items { id } } }',
-        'The limit must be an integer from 1 to 1000.',
-      ],
-      [
-        'another argument',
-        '{ announcements(before: "cursor") { items { id } } }',
-        'The argument before is not supported.',
-      ],
+      ['a missing orderBy', listQuery({ orderBy: null }), 'The orderBy argument is required.'],
+      ['a missing orderDirection', listQuery({ orderDirection: null }), 'The orderDirection argument is required.'],
+      ['a missing limit', listQuery({ limit: null }), 'The limit argument is required.'],
+      ['a limit above 1000', listQuery({ limit: '1001' }), 'The limit must be an integer from 1 to 1000.'],
+      ['a limit of 0', listQuery({ limit: '0' }), 'The limit must be an integer from 1 to 1000.'],
+      ['a string limit', listQuery({ limit: '"10"' }), 'The limit must be an integer from 1 to 1000.'],
+      ['a float limit', listQuery({ limit: '10.5' }), 'The limit must be an integer from 1 to 1000.'],
+      ['another argument', listQuery({ before: '"cursor"' }), 'The argument before is not supported.'],
       [
         'another where filter',
-        '{ announcements(where: { receiver: "0x01" }) { items { id } } }',
+        listQuery({ where: '{ network: "mainnet", receiver: "0x01" }' }),
         'The where filter receiver is not supported.',
       ],
       [
         'a nested where filter',
-        '{ announcements(where: { AND: [{ network: "mainnet" }] }) { items { id } } }',
+        listQuery({ where: '{ network: "mainnet", AND: [{ network: "mainnet" }] }' }),
         'The where filter AND is not supported.',
       ],
       [
         'a where filter that is not a string',
-        '{ announcements(where: { blockNumber_gte: 100 }) { items { id } } }',
+        listQuery({ where: '{ network: "mainnet", blockNumber_gte: 100 }' }),
         'The where filter blockNumber_gte must be a string.',
       ],
-      [
-        'a where argument that is not an object',
-        '{ announcements(where: "x") { items { id } } }',
-        'The where argument must be an object.',
-      ],
-      [
-        'another orderBy',
-        '{ announcements(orderBy: "amount") { items { id } } }',
-        'The orderBy value is not supported.',
-      ],
+      ['a where argument that is not an object', listQuery({ where: '"x"' }), 'The where argument must be an object.'],
+      ['another orderBy', listQuery({ orderBy: '"amount"' }), 'The orderBy value is not supported.'],
       [
         'another orderDirection',
-        '{ announcements(orderDirection: "random") { items { id } } }',
+        listQuery({ orderDirection: '"random"' }),
         'The orderDirection value is not supported.',
       ],
-      [
-        'an after that is not a string',
-        '{ announcements(after: 1) { items { id } } }',
-        'The after argument must be a string.',
-      ],
+      ['an after that is not a string', listQuery({ after: '1' }), 'The after argument must be a string.'],
       ['an argument on _meta', '{ _meta(network: "mainnet") { status } }', 'The field _meta takes no arguments.'],
       [
         'an argument on a nested field',
-        '{ announcements { items(limit: 5) { id } } }',
+        listQuery({}, '{ items(limit: 5) { id } }'),
         'The field items takes no arguments.',
       ],
     ])('rejects %s', (_, query, message) => {

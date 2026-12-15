@@ -7,7 +7,8 @@ const UPSTREAM_TIMEOUT_MS = 15_000;
 
 // The shapes of query the proxy accepts. A query is one operation of type `query` with no variables or directives. It
 // selects exactly one of the top-level fields below, with no aliases, fragments or fields that start with `__`. Fields
-// nest at most MAX_DEPTH deep, counting the top-level field as 1. Only list fields take arguments, as literal values.
+// nest at most MAX_DEPTH deep, counting the top-level field as 1. Only list fields take arguments, as literal values,
+// and each list field needs REQUIRED_LIST_ARGUMENTS, with a network in its where filter.
 const MAX_DEPTH = 3;
 // Parsing stops early on a query far longer than any the app sends.
 const MAX_PARSE_TOKENS = 200;
@@ -15,6 +16,7 @@ const META_FIELD = '_meta';
 const LIST_FIELDS = ['announcements', 'stealthKeyChanges'];
 const LIST_SELECTIONS = ['items', 'pageInfo'];
 const MAX_LIST_LIMIT = 1000;
+const REQUIRED_LIST_ARGUMENTS = ['where', 'orderBy', 'orderDirection', 'limit'];
 const WHERE_FIELDS = ['network', 'blockNumber_gte', 'blockNumber_lte', 'registrant'];
 const ORDER_BY_VALUES = ['blockNumber'];
 const ORDER_DIRECTION_VALUES = ['asc', 'desc'];
@@ -41,6 +43,7 @@ const checkListArgument = ({ name, value }) => {
         if (!WHERE_FIELDS.includes(field.name.value)) return `The where filter ${field.name.value} is not supported.`;
         if (field.value.kind !== Kind.STRING) return `The where filter ${field.name.value} must be a string.`;
       }
+      if (!value.fields.some((field) => field.name.value === 'network')) return 'The where filter network is required.';
       return null;
     case 'orderBy':
       return isStringIn(value, ORDER_BY_VALUES) ? null : 'The orderBy value is not supported.';
@@ -75,6 +78,11 @@ const checkSelections = (selectionSet, depth, allowedNames) => {
     for (const argument of selection.arguments) {
       const error = checkListArgument(argument);
       if (error) return error;
+    }
+    if (isListField) {
+      const argumentNames = selection.arguments.map((argument) => argument.name.value);
+      const missing = REQUIRED_LIST_ARGUMENTS.find((argument) => !argumentNames.includes(argument));
+      if (missing) return `The ${missing} argument is required.`;
     }
 
     if (selection.selectionSet) {
